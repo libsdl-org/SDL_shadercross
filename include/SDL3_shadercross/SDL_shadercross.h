@@ -211,7 +211,7 @@ extern SDL_DECLSPEC void * SDLCALL SDL_ShaderCross_TranspileHLSLFromSPIRV(
  *
  * \param info a struct describing the shader to transpile.
  * \param settings a struct defining WGSL output settings. Can be NULL.
- * \returns an SDL_malloc'd string containing HLSL code.
+ * \returns an SDL_malloc'd string containing WGSL code.
  */
 extern SDL_DECLSPEC void * SDLCALL SDL_ShaderCross_TranspileWGSLFromSPIRV(
     const SDL_ShaderCross_SPIRV_Info *info, const SDL_ShaderCross_WGSL_Settings *settings);
