@@ -57,6 +57,8 @@ void print_help(void)
     SDL_Log("  %-*s %s", column_width, "-c | --cull", "Allow the compiler to cull unused resource bindings. This may lead to surprising binding behavior so be careful when enabling this!");
     SDL_Log("  %-*s %s", column_width, "-g | --debug", "Generate debug information when possible. Shaders are valid only when graphics debuggers are attached.");
     SDL_Log("  %-*s %s", column_width, "-p | --pssl", "Generate PSSL-compatible shader. Destination format should be HLSL.");
+    // NOTE: Once we've merged this into mainline shadercross this option can't really be removed so we should make sure that it's useful.
+    SDL_Log("  %-*s %s", column_width, "-m | --minify", "Minify WGSL shader output. Only used when transpiling to WGSL.");
 }
 
 static const char* io_var_type_to_string(SDL_ShaderCross_IOVarType io_var_type, Uint32 vector_size)
@@ -249,6 +251,7 @@ int main(int argc, char *argv[])
 
     bool psslCompat = false;
 
+    bool minifyWGSL = false;
 #ifdef LEAKCHECK
     SDLTest_TrackAllocations();
 #endif
@@ -391,6 +394,8 @@ int main(int argc, char *argv[])
                 enableDebug = true;
             } else if (SDL_strcmp(arg, "-p") == 0 || SDL_strcmp(arg, "--pssl") == 0) {
                 psslCompat = true;
+            } else if (SDL_strcmp(arg, "-m") == 0 || SDL_strcmp(arg, "--minify") == 0) { 
+                minifyWGSL = true;
             } else if (SDL_strcmp(arg, "--") == 0) {
                 accept_optionals = false;
             } else {
@@ -569,7 +574,7 @@ int main(int argc, char *argv[])
 
             case SHADERFORMAT_WGSL: {
                 char *buffer = SDL_ShaderCross_TranspileWGSLFromSPIRV(
-                    &spirvInfo, NULL); // we'll just use the default settings
+                    &spirvInfo, &(SDL_ShaderCross_WGSL_Settings){true, false, minifyWGSL});
                 if (buffer == NULL) {
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Failed to transpile WGSL from SPIRV: %s", SDL_GetError());
                     result = 1;

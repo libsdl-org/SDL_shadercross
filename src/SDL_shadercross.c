@@ -23,9 +23,6 @@
 #include <SDL3/SDL_loadso.h>
 #include <SDL3/SDL_log.h>
 
-// FIXME: This is gross and horrible and I hate it
-#include "../external/taint.h"
-
 /* Constants */
 #define MAX_DEFINES 64
 #define MAX_DEFINE_STRING_LENGTH 256
@@ -1654,10 +1651,8 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
 }
 
 #ifdef SDL_SHADERCROSS_WGSL
-
-// HACK: I've made the default settings allow non-uniform derivatives because I don't want people complaining 
-// about the transpilation not working because they forgot to turn it on 🥀
-#define SDL_SHADERCROSS_WGSL_SETTINGS_DEFAULT (SDL_ShaderCross_WGSL_Settings){true, false, false}
+#include <taint.h>
+#endif
 
 /**
  * NOTE:
@@ -1668,15 +1663,22 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
  * and at that point we might as well split them off.
  */
 void *SDL_ShaderCross_TranspileWGSLFromSPIRV(const SDL_ShaderCross_SPIRV_Info *info, const SDL_ShaderCross_WGSL_Settings *_settings){
+#ifdef SDL_SHADERCROSS_WGSL
     TaintOptions *options = NULL;
     TaintModule *module = NULL;
 
-    SDL_ShaderCross_WGSL_Settings settings = _settings ? *_settings : SDL_SHADERCROSS_WGSL_SETTINGS_DEFAULT;
+    SDL_ShaderCross_WGSL_Settings settings = _settings ? *_settings : (SDL_ShaderCross_WGSL_Settings){
+        .allowNonUniformDerivatives = true,
+        .ignoreUnreachableCodeWarnings = false,
+        .minifyOutput = false,
+    };
 
     const char *wgslOutput = NULL;
+    const char *diag = NULL;
     char *result = NULL;
 
     options = taint_options_create();
+
     if(!options) {
         SDL_SetError("Failed to allocate memory for Taint options.");
         
@@ -1692,11 +1694,13 @@ void *SDL_ShaderCross_TranspileWGSLFromSPIRV(const SDL_ShaderCross_SPIRV_Info *i
                                  (uint32_t*)info->bytecode, options);
 
     wgslOutput = taint_module_get_wgsl(module, NULL);
+    diag = taint_module_get_diagnostics(module, NULL);
+    
+    if(diag){
+        SDL_SetError("Taint diagnostics: %s", diag);
+    }
 
     if(!wgslOutput){
-        // TODO: Check the damn error messages
-        const char *diag = taint_module_get_diagnostics(module, NULL);
-        SDL_SetError("Failed to transpile SPIRV -> WGSL: %s", diag ? diag : "taint_module_get_diagnostics returned NULL!");
         goto finish;
     } else {
         result = SDL_strdup(wgslOutput);
@@ -1707,8 +1711,11 @@ finish:
     taint_options_destroy(options);
 
     return result;
-}
+#else
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Shadercross was not built with WGSL support! Cannot transpile to WGSL!");
+    return NULL;
 #endif
+}
 
 size_t SDL_ShaderCross_INTERNAL_GetIOVarsStringLength(
     spvc_reflected_resource* reflected_resources,
