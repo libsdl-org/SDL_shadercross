@@ -458,6 +458,8 @@ int main(int argc, char *argv[])
             destinationFormat = SHADERFORMAT_HLSL;
         } else if (SDL_strstr(outputFilename, ".json")) {
             destinationFormat = SHADERFORMAT_JSON;
+        } else if (SDL_strstr(outputFilename, ".wgsl")) {
+            destinationFormat = SHADERFORMAT_WGSL;
         } else {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", "Could not infer destination format!");
             print_help();
