@@ -306,8 +306,7 @@ int main(int argc, char *argv[])
                 } else if (SDL_strcasecmp(argv[i], "WGSL") == 0) {
                     destinationFormat = SHADERFORMAT_WGSL;
                     destinationValid = true;
-                }
-                else if (SDL_strcasecmp(argv[i], "JSON") == 0) {
+                } else if (SDL_strcasecmp(argv[i], "JSON") == 0) {
                     destinationFormat = SHADERFORMAT_JSON;
                     destinationValid = true;
                 } else {
@@ -823,9 +822,42 @@ int main(int argc, char *argv[])
             }
 
             case SHADERFORMAT_WGSL: {
-                // TODO: Do we want HLSL -> WGSL support?
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Shadercross does not support HLSL to WGSL compilation.");
-                result = 1;
+                void *spirv = SDL_ShaderCross_CompileSPIRVFromHLSL(
+                    &hlslInfo,
+                    &bytecodeSize);
+                if (spirv == NULL) {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Failed to compile HLSL to SPIRV: %s", SDL_GetError());
+                    result = 1;
+                } else {
+                    SDL_ShaderCross_SPIRV_Info spirvInfo;
+                    spirvInfo.bytecode = spirv;
+                    spirvInfo.bytecode_size = bytecodeSize;
+                    spirvInfo.entrypoint = entrypointName;
+                    spirvInfo.shader_stage = shaderStage;
+                    spirvInfo.props = SDL_CreateProperties();
+
+                    if (enableDebug) {
+                        SDL_SetBooleanProperty(spirvInfo.props, SDL_SHADERCROSS_PROP_SHADER_DEBUG_ENABLE_BOOLEAN, true);
+                        SDL_SetStringProperty(spirvInfo.props, SDL_SHADERCROSS_PROP_SHADER_DEBUG_NAME_STRING, filename);
+                    }
+                    
+                    if (cullUnusedBindings) {
+                        SDL_SetBooleanProperty(spirvInfo.props, SDL_SHADERCROSS_PROP_SHADER_CULL_UNUSED_BINDINGS_BOOLEAN, true);
+                    }
+                    
+                    char *buffer = SDL_ShaderCross_TranspileWGSLFromSPIRV(&spirvInfo, &(SDL_ShaderCross_WGSL_Settings){true, false, minifyWGSL});
+
+                    SDL_free(spirv);
+                    SDL_DestroyProperties(spirvInfo.props);
+                    
+                    if (buffer == NULL) {
+                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Failed to transpile WGSL from SPIRV: %s", SDL_GetError());
+                        result = 1;
+                    } else {
+                        SDL_IOprintf(outputIO, "%s", buffer);
+                        SDL_free(buffer);
+                    }
+                }
                 break;
             }
 

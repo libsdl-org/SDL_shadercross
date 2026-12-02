@@ -1689,24 +1689,21 @@ void *SDL_ShaderCross_TranspileWGSLFromSPIRV(const SDL_ShaderCross_SPIRV_Info *i
     taint_options_set_bool(options, TAINT_OPT_WGSL_ALLOW_NON_UNIFORM_DERIVATIVES, settings.allowNonUniformDerivatives);
     taint_options_set_bool(options, TAINT_OPT_WGSL_DISABLE_UNREACHABLE_CODE_WARNING, settings.ignoreUnreachableCodeWarnings);
 
-    // HACK: Somebody gotta kill my ass
-    module = taint_spirv_to_wgsl((uint32_t)(info->bytecode_size / 4), 
-                                 (uint32_t*)info->bytecode, options);
+    module = taint_spirv_to_wgsl(info->bytecode_size / 4, (uint32_t*)info->bytecode, options);
 
     wgslOutput = taint_module_get_wgsl(module, NULL);
     diag = taint_module_get_diagnostics(module, NULL);
     
-    if(diag){
-        SDL_SetError("Taint diagnostics: %s", diag);
+    // taint_module_get_diagnostics returns a non-null string even if there's no messages,
+    // so we'll check the length so that we don't output nothing
+    if(SDL_strlen(diag) != 0){
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Taint diagnostics: %s", diag);
     }
 
-    if(!wgslOutput){
-        goto finish;
-    } else {
+    if(wgslOutput){
         result = SDL_strdup(wgslOutput);
     }
 
-finish:
     taint_module_destroy(module);
     taint_options_destroy(options);
 
@@ -2270,22 +2267,29 @@ static void *SDL_ShaderCross_INTERNAL_CompileFromSPIRV(
         shadermodel = 60;
     } else if (targetFormat == SDL_GPU_SHADERFORMAT_MSL) {
         backend = SPVC_BACKEND_MSL;
+    } else if (targetFormat == SDL_GPU_SHADERFORMAT_WGSL) {
+        // We're not using SPIRV-Cross for WGSL translation since it doesn't support it.
+        // This'll be an empty path for now.
     } else {
         SDL_SetError("SDL_ShaderCross_INTERNAL_CompileFromSPIRV: Unexpected SDL_GPUBackend");
         return NULL;
     }
 
-    SPIRVTranspileContext *transpileContext = SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
-        backend,
-        shadermodel,
-        info->shader_stage,
-        info->bytecode,
-        info->bytecode_size,
-        info->entrypoint,
-        info->props);
+    SPIRVTranspileContext *transpileContext = NULL;
+  
+    if(targetFormat != SDL_GPU_SHADERFORMAT_WGSL){
+        transpileContext = SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
+            backend,
+            shadermodel,
+            info->shader_stage,
+            info->bytecode,
+            info->bytecode_size,
+            info->entrypoint,
+            info->props);
 
-    if (transpileContext == NULL) {
-        return NULL;
+        if (transpileContext == NULL) {
+            return NULL;
+        }
     }
 
     void *shaderObject = NULL;
@@ -2297,7 +2301,9 @@ static void *SDL_ShaderCross_INTERNAL_CompileFromSPIRV(
             metadataProps);
         SDL_GPUComputePipelineCreateInfo createInfo;
 
-        createInfo.entrypoint = transpileContext->cleansed_entrypoint;
+        // We'll have to rely on the user-given entrypoint, since transpileContext doesn't exist in the WGSL path.
+        // On all paths except for MSL this's already what we're doing, so I think it'll be fine (probably) (maybe) (perchance)
+        createInfo.entrypoint = targetFormat != SDL_GPU_SHADERFORMAT_WGSL ? transpileContext->cleansed_entrypoint : info->entrypoint;
         createInfo.format = targetFormat;
         createInfo.num_samplers = pipelineInfo->num_samplers;
         createInfo.num_readonly_storage_textures = pipelineInfo->num_readonly_storage_textures;
@@ -2317,26 +2323,33 @@ static void *SDL_ShaderCross_INTERNAL_CompileFromSPIRV(
             SDL_SetStringProperty(createInfo.props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_NAME_STRING, debugName);
         }
 
-        SDL_ShaderCross_HLSL_Info hlslInfo;
-        hlslInfo.source = transpileContext->translated_source;
-        hlslInfo.entrypoint = transpileContext->cleansed_entrypoint;
-        hlslInfo.include_dir = NULL;
-        hlslInfo.defines = NULL;
-        hlslInfo.shader_stage = SDL_SHADERCROSS_SHADERSTAGE_COMPUTE;
-        hlslInfo.props = info->props;
+        if(targetFormat == SDL_GPU_SHADERFORMAT_WGSL) {
+            char *code = SDL_ShaderCross_TranspileWGSLFromSPIRV(info, &(SDL_ShaderCross_WGSL_Settings){true, false, false});
+            
+            createInfo.code = (const Uint8 *)code;
+            createInfo.code_size = SDL_strlen(code);
+        } else {
+            SDL_ShaderCross_HLSL_Info hlslInfo;
+            hlslInfo.source = transpileContext->translated_source;
+            hlslInfo.entrypoint = transpileContext->cleansed_entrypoint;
+            hlslInfo.include_dir = NULL;
+            hlslInfo.defines = NULL;
+            hlslInfo.shader_stage = SDL_SHADERCROSS_SHADERSTAGE_COMPUTE;
+            hlslInfo.props = info->props;
 
-        if (targetFormat == SDL_GPU_SHADERFORMAT_DXBC) {
-            createInfo.code = SDL_ShaderCross_INTERNAL_CompileDXBCFromHLSL(
-                &hlslInfo,
-                false,
-                &createInfo.code_size);
-        } else if (targetFormat == SDL_GPU_SHADERFORMAT_DXIL) {
-            createInfo.code = SDL_ShaderCross_CompileDXILFromHLSL(
-                &hlslInfo,
-                &createInfo.code_size);
-        } else { // MSL
-            createInfo.code = (const Uint8 *)transpileContext->translated_source;
-            createInfo.code_size = SDL_strlen(transpileContext->translated_source) + 1;
+            if (targetFormat == SDL_GPU_SHADERFORMAT_DXBC) {
+                createInfo.code = SDL_ShaderCross_INTERNAL_CompileDXBCFromHLSL(
+                    &hlslInfo,
+                    false,
+                    &createInfo.code_size);
+            } else if (targetFormat == SDL_GPU_SHADERFORMAT_DXIL) {
+                createInfo.code = SDL_ShaderCross_CompileDXILFromHLSL(
+                    &hlslInfo,
+                    &createInfo.code_size);
+            } else { // MSL
+                createInfo.code = (const Uint8 *)transpileContext->translated_source;
+                createInfo.code_size = SDL_strlen(transpileContext->translated_source) + 1;
+            }
         }
 
         shaderObject = SDL_CreateGPUComputePipeline(device, &createInfo);
@@ -2344,6 +2357,12 @@ static void *SDL_ShaderCross_INTERNAL_CompileFromSPIRV(
         if (createInfo.props != 0) {
             SDL_DestroyProperties(createInfo.props);
         }
+
+        if (targetFormat == SDL_GPU_SHADERFORMAT_WGSL){
+            // const pointers aren't real wake up sheeple
+            SDL_free((char*)createInfo.code);
+        }
+
         SDL_free(pipelineInfo);
     } else {
         SDL_GPUShaderCreateInfo createInfo;
@@ -2354,10 +2373,13 @@ static void *SDL_ShaderCross_INTERNAL_CompileFromSPIRV(
                 metadataProps);
 
         if (shaderInfo == NULL) {
-            SDL_ShaderCross_INTERNAL_DestroyTranspileContext(transpileContext);
+            if(targetFormat != SDL_GPU_SHADERFORMAT_WGSL){
+                SDL_ShaderCross_INTERNAL_DestroyTranspileContext(transpileContext);
+            }
             return NULL;
         }
-        createInfo.entrypoint = transpileContext->cleansed_entrypoint;
+
+        createInfo.entrypoint = targetFormat != SDL_GPU_SHADERFORMAT_WGSL ? transpileContext->cleansed_entrypoint : info->entrypoint;
         createInfo.format = targetFormat;
         createInfo.stage = (SDL_GPUShaderStage)info->shader_stage;
         createInfo.num_samplers = shaderInfo->resource_info.num_samplers;
@@ -2373,38 +2395,56 @@ static void *SDL_ShaderCross_INTERNAL_CompileFromSPIRV(
             SDL_SetStringProperty(createInfo.props, SDL_PROP_GPU_SHADER_CREATE_NAME_STRING, debugName);
         }
 
-        SDL_ShaderCross_HLSL_Info hlslInfo;
-        hlslInfo.source = transpileContext->translated_source;
-        hlslInfo.entrypoint = transpileContext->cleansed_entrypoint;
-        hlslInfo.include_dir = NULL;
-        hlslInfo.defines = NULL;
-        hlslInfo.shader_stage = info->shader_stage;
-        hlslInfo.props = info->props;
+        if(targetFormat == SDL_GPU_SHADERFORMAT_WGSL) {
+            char *code = SDL_ShaderCross_TranspileWGSLFromSPIRV(info, &(SDL_ShaderCross_WGSL_Settings){true, false, false});
+            
+            createInfo.code = (const Uint8 *)code;
+            createInfo.code_size = SDL_strlen(code);
+        } else {
+            SDL_ShaderCross_HLSL_Info hlslInfo;
+            hlslInfo.source = transpileContext->translated_source;
+            hlslInfo.entrypoint = transpileContext->cleansed_entrypoint;
+            hlslInfo.include_dir = NULL;
+            hlslInfo.defines = NULL;
+            hlslInfo.shader_stage = info->shader_stage;
+            hlslInfo.props = info->props;
 
-        if (targetFormat == SDL_GPU_SHADERFORMAT_DXBC) {
-            createInfo.code = SDL_ShaderCross_INTERNAL_CompileDXBCFromHLSL(
-                &hlslInfo,
-                false,
-                &createInfo.code_size);
-        } else if (targetFormat == SDL_GPU_SHADERFORMAT_DXIL) {
-            createInfo.code = SDL_ShaderCross_CompileDXILFromHLSL(
-                &hlslInfo,
-                &createInfo.code_size);
-        } else { // MSL
-            createInfo.code = (const Uint8 *)transpileContext->translated_source;
-            createInfo.code_size = SDL_strlen(transpileContext->translated_source) + 1;
+            if (targetFormat == SDL_GPU_SHADERFORMAT_DXBC) {
+                createInfo.code = SDL_ShaderCross_INTERNAL_CompileDXBCFromHLSL(
+                    &hlslInfo,
+                    false,
+                    &createInfo.code_size);
+            } else if (targetFormat == SDL_GPU_SHADERFORMAT_DXIL) {
+                createInfo.code = SDL_ShaderCross_CompileDXILFromHLSL(
+                    &hlslInfo,
+                    &createInfo.code_size);
+            } else { // MSL
+                createInfo.code = (const Uint8 *)transpileContext->translated_source;
+                createInfo.code_size = SDL_strlen(transpileContext->translated_source) + 1;
+            }
         }
-
+        
         shaderObject = SDL_CreateGPUShader(device, &createInfo);
 
         if (createInfo.props != 0) {
             SDL_DestroyProperties(createInfo.props);
         }
 
+        if(targetFormat == SDL_GPU_SHADERFORMAT_WGSL){
+            SDL_free((char*)createInfo.code);
+        }
+
         SDL_free(shaderInfo);
     }
 
-    SDL_ShaderCross_INTERNAL_DestroyTranspileContext(transpileContext);
+    if(targetFormat == SDL_GPU_SHADERFORMAT_WGSL){
+        // Since the WGSL transpilation entirely branches off from everything else,
+        // we can't free the transpileContext here because it's never been allocated.
+        // The shader code gets freed right after CreateGPUShader is called.
+    } else {
+        SDL_ShaderCross_INTERNAL_DestroyTranspileContext(transpileContext);
+    }
+
     return shaderObject;
 }
 
