@@ -38,6 +38,7 @@ endif()
 
 # Options
 option(SDLSHADERCROSS_DXC "Enable HLSL compilation via DXC" ON)
+option(SDLSHADERCROSS_WGSL "Enable WGSL compilation via Taint" ON)
 option(SDLSHADERCROSS_SHARED "Build shared SDL_shadercross library" ${SDLSHADERCROSS_SHARED_DEFAULT})
 option(SDLSHADERCROSS_STATIC "Build static SDL_shadercross library" ${SDLSHADERCROSS_STATIC_DEFAULT})
 option(SDLSHADERCROSS_SPIRVCROSS_SHARED "Link to shared library variants of dependencies" ON)
@@ -165,6 +166,13 @@ else()
 	endif()
 endif()
 
+# We'll have to do a bit of trickery with pkgconfig here since Taint uses Meson and not CMake.
+# While I do hate having to do this I can't really blame Akari since CMake is truly horrid and should never have been made
+if(SDLSHADERCROSS_WGSL)
+	find_package(PkgConfig REQUIRED)
+	pkg_check_modules(TAINT REQUIRED taint)
+endif()
+
 # Source lists
 set(SOURCE_FILES
 	# Public Headers
@@ -249,6 +257,10 @@ foreach(target IN LISTS SDL3_shadercross_targets)
 		add_compile_definitions(SDL_SHADERCROSS_DXC)
 	endif()
 
+	if(SDLSHADERCROSS_WGSL)
+		add_compile_definitions(SDL_SHADERCROSS_WGSL)
+	endif()
+
 	if(SDLSHADERCROSS_SPIRVCROSS_SHARED)
 		target_link_libraries(${target} PRIVATE spirv-cross-c-shared)
 	else()
@@ -256,6 +268,9 @@ foreach(target IN LISTS SDL3_shadercross_targets)
 	endif()
 	if(SDLSHADERCROSS_DXC)
 		target_link_libraries(${target} PRIVATE DirectXShaderCompiler::dxcompiler)
+	endif()
+	if(SDLSHADERCROSS_WGSL)
+		target_link_libraries(${target} PRIVATE ${TAINT_LIBRARIES})
 	endif()
 	if(NOT SDLSHADERCROSS_SPIRVCROSS_SHARED)
 		# spirv-cross uses C++
