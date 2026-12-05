@@ -19,11 +19,11 @@ jobs:
           - { name: Windows (MSVC),                os: windows-latest, build-spirv-cross: true,  vendored: false, shell: sh, msvc: true, artifact: 'SDL3_shadercross-VC-x64' }
           - { name: Windows (mingw64),             os: windows-latest, build-spirv-cross: false, vendored: false, shell: 'msys2 {0}', msystem: mingw64, msys-env: mingw-w64-x86_64, artifact: 'SDL3_shadercross-mingw64' }
           - { name: Ubuntu 24.04,                  os: ubuntu-24.04,   build-spirv-cross: true,  vendored: false, shell: sh, artifact: 'SDL3_shadercross-linux-x64' }
-          - { name: Steam Linux Runtime (Sniper),  os: ubuntu-latest,  build-spirv-cross: false,  vendored: true, shell: sh, artifact: 'SDL3_shadercross-slrsniper', container: 'registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest' }
+          - { name: Steam Linux Runtime (Sniper),  os: ubuntu-latest,  build-spirv-cross: false, vendored: true,  shell: sh, artifact: 'SDL3_shadercross-slrsniper', container: 'registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest' }
           - { name: macOS,                         os: macos-latest,   build-spirv-cross: true,  vendored: true,  shell: sh, artifact: 'SDL3_shadercross-macos-arm64', cmake-arguments: '-DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_C_FLAGS="-mmacosx-version-min=11.0" -DCMAKE_CXX_FLAGS="-mmacosx-version-min=11.0"' }
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
       - name: Set up Ninja
@@ -79,14 +79,64 @@ jobs:
         run: |
           cmake -P build-scripts/download-prebuilt-DirectXShaderCompiler.cmake
           echo "DirectXShaderCompiler_ROOT=${PWD}/external/DirectXShaderCompiler-binaries" >>${GITHUB_ENV}
+      - name: Build SPIRV-Headers
+        run: |
+          set -e
+
+          cmake -S external/SPIRV-Headers -B spirv_headers_build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=${PWD}/prefix_deps \
+            -DCMAKE_PREFIX_PATH=${PWD}/prefix_deps \
+            ${{ matrix.platform.cmake-arguments }}
+          cmake --build spirv_headers_build
+          cmake --install spirv_headers_build
+      - name: Build SPIRV-Tools
+        if: ${{ !matrix.platform.vendored }}
+        run: |
+          set -e
+
+          cmake -S external/SPIRV-Tools -B spirv_tools_build -GNinja \
+            -DSPIRV-Headers_SOURCE_DIR=${PWD}/external/SPIRV-Headers \
+            -DSPIRV_SKIP_TESTS=ON \
+            -DSPIRV_SKIP_EXECUTABLES=ON \
+            -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=FALSE \
+            -DCMAKE_INSTALL_PREFIX=${PWD}/prefix_deps \
+            -DCMAKE_PREFIX_PATH=${PWD}/prefix_deps \
+            ${{ matrix.platform.cmake-arguments }}
+          cmake --build spirv_tools_build
+          cmake --install spirv_tools_build
+      - name: Build Taint
+        if: ${{ !matrix.platform.vendored }}
+        run: |
+          set -e
+
+          cmake -S external/taint -B taint_build -GNinja \
+            -DTAINT_VENDORED=OFF \
+            -DTAINT_SPIRV_TOOLS_SOURCE_DIR=${PWD}/external/SPIRV-Tools \
+            -DTAINT_SPIRV_TOOLS_BINARY_DIR=${PWD}/spirv_tools_build \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=FALSE \
+            -DCMAKE_INSTALL_PREFIX=${PWD}/prefix_deps \
+            -DCMAKE_PREFIX_PATH=${PWD}/prefix_deps \
+            ${{ matrix.platform.cmake-arguments }}
+          cmake --build taint_build
+          cmake --install taint_build
       - name: Build SPIRV-Cross
         if: ${{ matrix.platform.build-spirv-cross }}
         run: |
+          set -e
+
           cmake -S external/SPIRV-Cross -B spirv_cross_build -GNinja \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DSPIRV_CROSS_SHARED=ON \
             -DSPIRV_CROSS_STATIC=ON \
-            -DCMAKE_INSTALL_PREFIX=${PWD}/spirv_cross_prefix \
+            -DCMAKE_INSTALL_PREFIX=${PWD}/prefix_deps \
+            -DCMAKE_PREFIX_PATH=${PWD}/prefix_deps \
             ${{ matrix.platform.cmake-arguments }}
           cmake --build spirv_cross_build
           cmake --install spirv_cross_build
@@ -96,7 +146,7 @@ jobs:
             spirv_cross_prefix=$(cygpath -w "${spirv_cross_prefix}")
           fi
           joiner="${{ (runner.os == 'Windows' && ';') || ':' }}"
-          echo "spirv_cross_c_shared_ROOT=${spirv_cross_prefix}${joiner}${spirv_cross_prefix}/share/spirv_cross_c_shared" >>${GITHUB_ENV}
+          echo "spirv_cross_c_shared_ROOT=${spirv_cross_prefix}${joiner}${spirv_cross_prefix}/share/SPIRV-Cross" >>${GITHUB_ENV}
       - name: Configure (CMake)
         run: |
           cmake -S . -B build -GNinja \
@@ -113,6 +163,7 @@ jobs:
             -DSDLSHADERCROSS_INSTALL_CPACK=ON \
             -DSDLSHADERCROSS_INSTALL_MAN=ON \
             -DCMAKE_INSTALL_PREFIX="${PWD}/prefix" \
+            -DCMAKE_PREFIX_PATH=${PWD}/prefix_deps \
             ${{ matrix.platform.cmake-arguments }}
 
       - name: Build (CMake)
@@ -142,6 +193,7 @@ jobs:
         run: |
           cmake -S cmake/test -B cmake_config_build -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH=${PWD}/prefix_deps \
             ${{ matrix.platform.cmake-arguments }}
           cmake --build cmake_config_build --verbose
 
