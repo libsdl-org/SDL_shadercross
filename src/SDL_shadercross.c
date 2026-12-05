@@ -2674,6 +2674,11 @@ static void *SDL_ShaderCross_INTERNAL_CreateShaderFromSPIRV(
             format = SDL_GPU_SHADERFORMAT_DXIL;
         }
 #endif
+#ifdef SDL_SHADERCROSS_WGSL
+        else if (shader_formats & SDL_GPU_SHADERFORMAT_WGSL) {
+            format = SDL_GPU_SHADERFORMAT_WGSL;
+        }
+#endif
         else {
             SDL_SetError("SDL_ShaderCross_INTERNAL_CreateShaderFromSPIRV: Unexpected SDL_GPUBackend");
             return NULL;
