@@ -141,6 +141,12 @@ if(SDLSHADERCROSS_VENDORED)
 		add_dependencies(dxcompiler dxildll)
 	endif()
 
+    if(SDLSHADERCROSS_WGSL)
+        set(TAINT_BUILD_SPIRV_TOOLS OFF CACHE BOOL "We (=SDL_shadercross) are configuring SPIRV-Tools" FORCE)
+        set(TAINT_SPIRV_TOOLS_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/SPIRV-Tools" CACHE PATH "SDL_shadercross configures SPIRV-Tools" FORCE)
+        find_package(PkgConfig REQUIRED)
+    endif()
+
 	export(TARGETS ${vendored_targets} NAMESPACE "SDL3_shadercross::" FILE "SDL3_shadercross-vendored-targets.cmake")
 else()
 	if(SDLSHADERCROSS_SPIRVCROSS_SHARED)
@@ -163,14 +169,11 @@ else()
 	if(SDLSHADERCROSS_DXC)
 		set(DirectXShaderCompiler_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/external/DirectXShaderCompiler-binaries")
 		find_package(DirectXShaderCompiler REQUIRED)
-	endif()
-endif()
+    endif()
 
-# We'll have to do a bit of trickery with pkgconfig here since Taint uses Meson and not CMake.
-# While I do hate having to do this I can't really blame Akari since CMake is truly horrid and should never have been made
-if(SDLSHADERCROSS_WGSL)
-	find_package(PkgConfig REQUIRED)
-	pkg_check_modules(TAINT REQUIRED taint)
+    if(SDLSHADERCROSS_WGSL)
+        find_package(Taint REQUIRED)
+    endif()
 endif()
 
 # Source lists
@@ -270,7 +273,7 @@ foreach(target IN LISTS SDL3_shadercross_targets)
 		target_link_libraries(${target} PRIVATE DirectXShaderCompiler::dxcompiler)
 	endif()
 	if(SDLSHADERCROSS_WGSL)
-		target_link_libraries(${target} PRIVATE ${TAINT_LIBRARIES})
+		target_link_libraries(${target} PRIVATE Taint::Taint)
 	endif()
 	if(NOT SDLSHADERCROSS_SPIRVCROSS_SHARED)
 		# spirv-cross uses C++
