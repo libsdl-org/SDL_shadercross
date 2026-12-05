@@ -2779,6 +2779,11 @@ SDL_GPUShaderFormat SDL_ShaderCross_GetSPIRVShaderFormats(void)
     supportedFormats |= SDL_GPU_SHADERFORMAT_DXIL;
 #endif
 
+    /* Taint allows compilation from SPIRV to WGSL */
+#ifdef SDL_SHADERCROSS_WGSL
+    supportedFormats |= SDL_GPU_SHADERFORMAT_WGSL;
+#endif
+
     /* SPIRV-Cross + FXC allows us to cross-compile to HLSL, then compile to DXBC */
     if (d3dcompiler_dll != NULL) {
         supportedFormats |= SDL_GPU_SHADERFORMAT_DXBC;
