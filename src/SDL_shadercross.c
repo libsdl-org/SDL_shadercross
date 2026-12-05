@@ -1694,9 +1694,7 @@ void *SDL_ShaderCross_TranspileWGSLFromSPIRV(const SDL_ShaderCross_SPIRV_Info *i
     wgslOutput = taint_module_get_wgsl(module, NULL);
     diag = taint_module_get_diagnostics(module, NULL);
     
-    // taint_module_get_diagnostics returns a non-null string even if there's no messages,
-    // so we'll check the length so that we don't output nothing
-    if (SDL_strlen(diag) != 0) {
+    if (diag != NULL) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Taint diagnostics: %s", diag);
     }
 
