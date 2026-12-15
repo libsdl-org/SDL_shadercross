@@ -944,6 +944,8 @@ static void SDL_ShaderCross_INTERNAL_FindResourcesOfType(
     spvc_result result;
     spvc_reflected_resource *current_reflected_resources;
     size_t resource_count;
+    SpvDecoration *buffer_block_decorations;
+    size_t buffer_block_decorations_count;
 
     size_t total_resource_count = 0;
     *reflected_resource_count = 0;
@@ -958,32 +960,57 @@ static void SDL_ShaderCross_INTERNAL_FindResourcesOfType(
     }
 
     for (size_t i = 0; i < resource_count; i += 1) {
-        spvc_type type = spvc_compiler_get_type_handle(compiler, current_reflected_resources[i].type_id);
-        spvc_bool is_storage = spvc_type_get_image_is_storage(type);
-        SpvAccessQualifier access = spvc_type_get_image_access_qualifier(type);
-        SpvDim dimension = spvc_type_get_image_dimension(type);
+        if (resource_type == SPVC_RESOURCE_TYPE_SAMPLED_IMAGE ||
+            resource_type == SPVC_RESOURCE_TYPE_STORAGE_IMAGE ||
+            resource_type == SPVC_RESOURCE_TYPE_SEPARATE_IMAGE) {
+            spvc_type type = spvc_compiler_get_type_handle(compiler, current_reflected_resources[i].type_id);
+            spvc_bool is_storage = spvc_type_get_image_is_storage(type);
+            SpvAccessQualifier access = spvc_type_get_image_access_qualifier(type);
+            SpvDim dimension = spvc_type_get_image_dimension(type);
 
-        if (resource_type == SPVC_RESOURCE_TYPE_SAMPLED_IMAGE || (resource_type == SPVC_RESOURCE_TYPE_SEPARATE_IMAGE && !storage)) {
-            if (dimension != SpvDimBuffer && !is_storage) {
-                reflected_resources[total_resource_count] = current_reflected_resources[i];
-                total_resource_count += 1;
+            if (resource_type == SPVC_RESOURCE_TYPE_SAMPLED_IMAGE || (resource_type == SPVC_RESOURCE_TYPE_SEPARATE_IMAGE && !storage)) {
+                if (dimension != SpvDimBuffer && !is_storage) {
+                    reflected_resources[total_resource_count] = current_reflected_resources[i];
+                    total_resource_count += 1;
+                }
             }
-        }
-        else if (resource_type == SPVC_RESOURCE_TYPE_STORAGE_IMAGE || (resource_type == SPVC_RESOURCE_TYPE_SEPARATE_IMAGE && storage)) {
-            if (dimension != SpvDimBuffer && is_storage && access == storage_access_qualifier) {
-                reflected_resources[total_resource_count] = current_reflected_resources[i];
-                total_resource_count += 1;
+            else if (resource_type == SPVC_RESOURCE_TYPE_STORAGE_IMAGE || (resource_type == SPVC_RESOURCE_TYPE_SEPARATE_IMAGE && storage)) {
+                if (dimension != SpvDimBuffer && is_storage && access == storage_access_qualifier) {
+                    reflected_resources[total_resource_count] = current_reflected_resources[i];
+                    total_resource_count += 1;
+                }
             }
         }
         else if (resource_type == SPVC_RESOURCE_TYPE_STORAGE_BUFFER) {
-            if (access == storage_access_qualifier) {
+            // Find decorations to see if it's read-only.
+            spvc_compiler_get_buffer_block_decorations(
+                compiler,
+                current_reflected_resources[i].id,
+                (const SpvDecoration **)&buffer_block_decorations,
+                &buffer_block_decorations_count);
+
+            bool nonWritable = false;
+
+            for (size_t j = 0; j < buffer_block_decorations_count; j += 1) {
+                if (buffer_block_decorations[i] == SpvDecorationNonWritable)
+                {
+                    nonWritable = true;
+                    break;
+                }
+            }
+
+            if (storage_access_qualifier == SpvAccessQualifierReadOnly && nonWritable) {
+                reflected_resources[total_resource_count] = current_reflected_resources[i];
+                total_resource_count += 1;
+            }
+            else if (storage_access_qualifier == SpvAccessQualifierReadWrite && !nonWritable) {
                 reflected_resources[total_resource_count] = current_reflected_resources[i];
                 total_resource_count += 1;
             }
         }
         else if (resource_type == SPVC_RESOURCE_TYPE_UNIFORM_BUFFER) {
-            reflected_resources[total_resource_count] = current_reflected_resources[i];
-            total_resource_count += 1;
+                reflected_resources[total_resource_count] = current_reflected_resources[i];
+                total_resource_count += 1;
         }
     }
 
@@ -1620,9 +1647,8 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         for (size_t i = 0; i < num_resources; i += 1) {
             unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
 
-            // Skip readonly buffers
             if (descriptor_set_index != 1) {
-                SDL_SetError("%s", "Descriptor set index for compute readonly storage buffer must be 0!");
+                SDL_SetError("%s", "Descriptor set index for compute readwrite storage buffer must be 1!");
                 spvc_context_destroy(context);
                 return NULL;
             }
