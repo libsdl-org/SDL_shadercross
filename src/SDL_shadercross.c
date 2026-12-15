@@ -931,6 +931,7 @@ static void SDL_ShaderCross_INTERNAL_CountResources(
     }
 }
 
+// FIXME: buffer handling
 static void SDL_ShaderCross_INTERNAL_FindResourcesOfType(
     spvc_compiler compiler,
     spvc_resources resources,
@@ -944,6 +945,7 @@ static void SDL_ShaderCross_INTERNAL_FindResourcesOfType(
     spvc_reflected_resource *current_reflected_resources;
     size_t resource_count;
 
+    size_t total_resource_count = 0;
     *reflected_resource_count = 0;
 
     result = spvc_resources_get_resource_list_for_type(
@@ -963,27 +965,29 @@ static void SDL_ShaderCross_INTERNAL_FindResourcesOfType(
 
         if (resource_type == SPVC_RESOURCE_TYPE_SAMPLED_IMAGE || (resource_type == SPVC_RESOURCE_TYPE_SEPARATE_IMAGE && !storage)) {
             if (dimension != SpvDimBuffer && !is_storage) {
-                reflected_resources[resource_count] = current_reflected_resources[i];
-                *reflected_resource_count += 1;
+                reflected_resources[total_resource_count] = current_reflected_resources[i];
+                total_resource_count += 1;
             }
         }
         else if (resource_type == SPVC_RESOURCE_TYPE_STORAGE_IMAGE || (resource_type == SPVC_RESOURCE_TYPE_SEPARATE_IMAGE && storage)) {
             if (dimension != SpvDimBuffer && is_storage && access == storage_access_qualifier) {
-                reflected_resources[resource_count] = current_reflected_resources[i];
-                *reflected_resource_count += 1;
+                reflected_resources[total_resource_count] = current_reflected_resources[i];
+                total_resource_count += 1;
             }
         }
         else if (resource_type == SPVC_RESOURCE_TYPE_STORAGE_BUFFER) {
             if (access == storage_access_qualifier) {
-                reflected_resources[resource_count] = current_reflected_resources[i];
-                *reflected_resource_count += 1;
+                reflected_resources[total_resource_count] = current_reflected_resources[i];
+                total_resource_count += 1;
             }
         }
         else if (resource_type == SPVC_RESOURCE_TYPE_UNIFORM_BUFFER) {
-            reflected_resources[resource_count] = current_reflected_resources[i];
-            *reflected_resource_count += 1;
+            reflected_resources[total_resource_count] = current_reflected_resources[i];
+            total_resource_count += 1;
         }
     }
+
+    *reflected_resource_count = total_resource_count;
 }
 
 static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
@@ -1446,7 +1450,6 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
             reflected_resources,
             &num_resources);
 
-        // We only want to iterate the images that don't have an associated sampler
         for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
