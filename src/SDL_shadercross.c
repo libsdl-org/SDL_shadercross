@@ -931,6 +931,61 @@ static void SDL_ShaderCross_INTERNAL_CountResources(
     }
 }
 
+static void SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+    spvc_compiler compiler,
+    spvc_resources resources,
+    spvc_resource_type resource_type,
+    bool storage, // used for SEPARATE_IMAGE
+    SpvAccessQualifier storage_access_qualifier, // used for SEPARATE_IMAGE
+    spvc_reflected_resource *reflected_resources,
+    size_t *reflected_resource_count)
+{
+    spvc_result result;
+    spvc_reflected_resource *current_reflected_resources;
+    size_t resource_count;
+
+    *reflected_resource_count = 0;
+
+    result = spvc_resources_get_resource_list_for_type(
+        resources,
+        resource_type,
+        (const spvc_reflected_resource **)&current_reflected_resources,
+        &resource_count);
+    if (result < 0) {
+        return;
+    }
+
+    for (size_t i = 0; i < resource_count; i += 1) {
+        spvc_type type = spvc_compiler_get_type_handle(compiler, current_reflected_resources[i].type_id);
+        spvc_bool is_storage = spvc_type_get_image_is_storage(type);
+        SpvAccessQualifier access = spvc_type_get_image_access_qualifier(type);
+        SpvDim dimension = spvc_type_get_image_dimension(type);
+
+        if (resource_type == SPVC_RESOURCE_TYPE_SAMPLED_IMAGE || (resource_type == SPVC_RESOURCE_TYPE_SEPARATE_IMAGE && !storage)) {
+            if (dimension != SpvDimBuffer && !is_storage) {
+                reflected_resources[resource_count] = current_reflected_resources[i];
+                *reflected_resource_count += 1;
+            }
+        }
+        else if (resource_type == SPVC_RESOURCE_TYPE_STORAGE_IMAGE || (resource_type == SPVC_RESOURCE_TYPE_SEPARATE_IMAGE && storage)) {
+            if (dimension != SpvDimBuffer && is_storage && access == storage_access_qualifier) {
+                reflected_resources[resource_count] = current_reflected_resources[i];
+                *reflected_resource_count += 1;
+            }
+        }
+        else if (resource_type == SPVC_RESOURCE_TYPE_STORAGE_BUFFER) {
+            if (access == storage_access_qualifier) {
+                reflected_resources[resource_count] = current_reflected_resources[i];
+                *reflected_resource_count += 1;
+            }
+        }
+        else if (resource_type == SPVC_RESOURCE_TYPE_UNIFORM_BUFFER) {
+            reflected_resources[resource_count] = current_reflected_resources[i];
+            *reflected_resource_count += 1;
+        }
+    }
+}
+
 static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
     spvc_backend backend,
     unsigned shadermodel, // only used for HLSL
@@ -1015,13 +1070,9 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
     // MSL doesn't have descriptor sets, so we have to set up index remapping
     if (backend == SPVC_BACKEND_MSL && shaderStage != SDL_SHADERCROSS_SHADERSTAGE_COMPUTE) {
         spvc_resources resources;
-        spvc_reflected_resource *reflected_resources;
-        size_t num_texture_samplers;
-        size_t num_storage_textures;
-        size_t num_storage_buffers;
-        size_t num_uniform_buffers;
-        size_t num_separate_samplers = 0;
-        size_t num_separate_images = 0;
+        size_t num_resources = 0;
+        spvc_reflected_resource reflected_resources[64];
+        SDL_zeroa(reflected_resources);
 
         spvc_msl_resource_binding_2 bufferBindings[32];
         SDL_zeroa(bufferBindings);
@@ -1047,33 +1098,28 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // Combined texture-samplers
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_SAMPLED_IMAGE,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_texture_samplers);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            false,
+            0,
+            reflected_resources,
+            &num_resources);
 
         // If source is HLSL, we might have separate images and samplers
-        if (num_texture_samplers == 0) {
-            result = spvc_resources_get_resource_list_for_type(
+        if (num_resources == 0) {
+            SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+                compiler,
                 resources,
-                SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS,
-                (const spvc_reflected_resource **)&reflected_resources,
-                &num_separate_samplers);
-            if (result < 0) {
-                SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-                spvc_context_destroy(context);
-                return NULL;
-            }
-            num_texture_samplers = num_separate_samplers;
+                SPVC_RESOURCE_TYPE_SAMPLED_IMAGE,
+                false,
+                0,
+                reflected_resources,
+                &num_resources);
         }
 
-        for (size_t i = 0; i < num_texture_samplers; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
                 spvc_context_destroy(context);
@@ -1098,19 +1144,17 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
             numTextureBindings += 1;
         }
 
-        // Storage textures
-        result = spvc_resources_get_resource_list_for_type(
+        // Read-only storage textures
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_storage_textures);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            true,
+            SpvAccessQualifierReadOnly,
+            reflected_resources,
+            &num_resources);
 
-        for (size_t i = 0; i < num_storage_textures; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
                 spvc_context_destroy(context);
@@ -1136,19 +1180,17 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // If source is HLSL, storage images might be marked as separate images
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_SEPARATE_IMAGE,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_separate_images);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            true,
+            SpvAccessQualifierReadOnly,
+            reflected_resources,
+            &num_resources);
 
         // We only want to iterate the images that don't have an associated sampler
-        for (size_t i = num_separate_samplers; i < num_separate_images; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
                 spvc_context_destroy(context);
@@ -1174,18 +1216,16 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // Uniform buffers
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_UNIFORM_BUFFER,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_uniform_buffers);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            false,
+            0,
+            reflected_resources,
+            &num_resources);
 
-        for (size_t i = 0; i < num_uniform_buffers; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
                 spvc_context_destroy(context);
@@ -1211,18 +1251,16 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // Storage buffers
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
-            SPVC_RESOURCE_TYPE_STORAGE_BUFFER,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_storage_buffers);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            SPVC_RESOURCE_TYPE_SEPARATE_IMAGE,
+            true,
+            SpvAccessQualifierReadOnly,
+            reflected_resources,
+            &num_resources);
 
-        for (size_t i = 0; i < num_storage_buffers; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
                 spvc_context_destroy(context);
@@ -1291,13 +1329,9 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
 
     if (backend == SPVC_BACKEND_MSL && shaderStage == SDL_SHADERCROSS_SHADERSTAGE_COMPUTE) {
         spvc_resources resources;
-        spvc_reflected_resource *reflected_resources;
-        size_t num_texture_samplers;
-        size_t num_storage_textures; // total storage textures
-        size_t num_storage_buffers; // total storage buffers
-        size_t num_uniform_buffers;
-        size_t num_separate_samplers = 0;
-        size_t num_separate_images = 0;
+        size_t num_resources = 0;
+        spvc_reflected_resource reflected_resources[64];
+        SDL_zeroa(reflected_resources);
 
         spvc_msl_resource_binding_2 bufferBindings[32];
         Uint32 numBufferBindings = 0;
@@ -1321,33 +1355,28 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // Combined texture-samplers
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_SAMPLED_IMAGE,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_texture_samplers);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            false,
+            0,
+            reflected_resources,
+            &num_resources);
 
         // If source is HLSL, we might have separate images and samplers
-        if (num_texture_samplers == 0) {
-            result = spvc_resources_get_resource_list_for_type(
+        if (num_resources == 0) {
+            SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+                compiler,
                 resources,
-                SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS,
-                (const spvc_reflected_resource **)&reflected_resources,
-                &num_separate_samplers);
-            if (result < 0) {
-                SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-                spvc_context_destroy(context);
-                return NULL;
-            }
-            num_texture_samplers = num_separate_samplers;
+                SPVC_RESOURCE_TYPE_SEPARATE_IMAGE,
+                false,
+                0,
+                reflected_resources,
+                &num_resources);
         }
 
-        for (size_t i = 0; i < num_texture_samplers; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
                 spvc_context_destroy(context);
@@ -1373,18 +1402,16 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // Readonly storage textures
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_storage_textures);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            true,
+            SpvAccessQualifierReadOnly,
+            reflected_resources,
+            &num_resources);
 
-        for (size_t i = 0; i < num_storage_textures; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
                 spvc_context_destroy(context);
@@ -1392,14 +1419,11 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
             }
 
             unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
-            if (!(descriptor_set_index == 0 || descriptor_set_index == 1)) {
-                SDL_SetError("%s", "Descriptor set index for compute storage texture must be 0 or 1!");
+            if (descriptor_set_index != 0) {
+                SDL_SetError("%s", "Descriptor set index for compute readonly storage texture must be 0!");
                 spvc_context_destroy(context);
                 return NULL;
             }
-
-            // Skip readwrite textures
-            if (descriptor_set_index != 0) { continue; }
 
             unsigned int binding_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding);
 
@@ -1413,19 +1437,17 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // If source is HLSL, storage images might be marked as separate images
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_SEPARATE_IMAGE,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_separate_images);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            true,
+            SpvAccessQualifierReadOnly,
+            reflected_resources,
+            &num_resources);
 
         // We only want to iterate the images that don't have an associated sampler
-        for (size_t i = num_separate_samplers; i < num_separate_images; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
                 spvc_context_destroy(context);
@@ -1433,14 +1455,11 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
             }
 
             unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
-            if (!(descriptor_set_index == 0 || descriptor_set_index == 1)) {
-                SDL_SetError("%s", "Descriptor set index for compute storage texture must be 0 or 1!");
+            if (descriptor_set_index != 0) {
+                SDL_SetError("%s", "Descriptor set index for compute readonly storage texture must be 0!");
                 spvc_context_destroy(context);
                 return NULL;
             }
-
-            // Skip readwrite textures
-            if (descriptor_set_index != 0) { continue; }
 
             unsigned int binding_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding);
 
@@ -1454,22 +1473,23 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // Readwrite storage textures
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_storage_textures);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            true,
+            SpvAccessQualifierReadWrite,
+            reflected_resources,
+            &num_resources);
 
-        for (size_t i = 0; i < num_storage_textures; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
 
-            // Skip readonly textures
-            if (descriptor_set_index != 1) { continue; }
+            if (descriptor_set_index != 1) {
+                SDL_SetError("%s", "Descriptor set index for compute read-write storage texture must be 1!");
+                spvc_context_destroy(context);
+                return NULL;
+            }
 
             unsigned int binding_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding);
 
@@ -1483,23 +1503,24 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // If source is HLSL, storage images might be marked as separate images
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_SEPARATE_IMAGE,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_separate_images);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            true,
+            SpvAccessQualifierReadWrite,
+            reflected_resources,
+            &num_resources);
 
         // We only want to iterate the images that don't have an associated sampler
-        for (size_t i = num_separate_samplers; i < num_separate_images; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
 
-            // Skip readonly textures
-            if (descriptor_set_index != 1) { continue; }
+            if (descriptor_set_index != 1) {
+                SDL_SetError("%s", "Descriptor set index for compute read-write storage texture must be 1!");
+                spvc_context_destroy(context);
+                return NULL;
+            }
 
             unsigned int binding_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding);
 
@@ -1513,18 +1534,16 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // Uniform buffers
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_UNIFORM_BUFFER,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_uniform_buffers);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            false,
+            0,
+            reflected_resources,
+            &num_resources);
 
-        for (size_t i = 0; i < num_uniform_buffers; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
                 spvc_context_destroy(context);
@@ -1550,19 +1569,17 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // Storage buffers
-        result = spvc_resources_get_resource_list_for_type(
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
             resources,
             SPVC_RESOURCE_TYPE_STORAGE_BUFFER,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_storage_buffers);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
+            true,
+            SpvAccessQualifierReadOnly,
+            reflected_resources,
+            &num_resources);
 
         // Readonly storage buffers
-        for (size_t i = 0; i < num_storage_buffers; i += 1) {
+        for (size_t i = 0; i < num_resources; i += 1) {
             if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
                 SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
                 spvc_context_destroy(context);
@@ -1570,14 +1587,11 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
             }
 
             unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
-            if (!(descriptor_set_index == 0|| descriptor_set_index == 1)) {
-                SDL_SetError("%s", "Descriptor set index for compute storage buffer must be 0 or 1!");
+            if (descriptor_set_index != 0) {
+                SDL_SetError("%s", "Descriptor set index for compute readonly storage buffer must be 0!");
                 spvc_context_destroy(context);
                 return NULL;
             }
-
-            // Skip readwrite buffers
-            if (descriptor_set_index != 0) { continue; }
 
             unsigned int binding_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding);
 
@@ -1591,11 +1605,24 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         }
 
         // Readwrite storage buffers
-        for (size_t i = 0; i < num_storage_buffers; i += 1) {
+        SDL_ShaderCross_INTERNAL_FindResourcesOfType(
+            compiler,
+            resources,
+            SPVC_RESOURCE_TYPE_STORAGE_BUFFER,
+            true,
+            SpvAccessQualifierReadWrite,
+            reflected_resources,
+            &num_resources);
+
+        for (size_t i = 0; i < num_resources; i += 1) {
             unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
 
             // Skip readonly buffers
-            if (descriptor_set_index != 1) { continue; }
+            if (descriptor_set_index != 1) {
+                SDL_SetError("%s", "Descriptor set index for compute readonly storage buffer must be 0!");
+                spvc_context_destroy(context);
+                return NULL;
+            }
 
             unsigned int binding_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding);
 
@@ -2001,11 +2028,6 @@ SDL_ShaderCross_ComputePipelineMetadata * SDL_ShaderCross_ReflectComputeSPIRV(
     size_t num_readwrite_storage_buffers = 0;
     size_t num_uniform_buffers = 0;
 
-    size_t num_storage_textures = 0;
-    size_t num_storage_buffers = 0;
-    size_t num_separate_samplers = 0; // HLSL edge case
-    size_t num_separate_images = 0; // HLSL edge case
-
     (void) metadataProps;
 
     if (bytecode == NULL) {
@@ -2054,137 +2076,45 @@ SDL_ShaderCross_ComputePipelineMetadata * SDL_ShaderCross_ReflectComputeSPIRV(
         return false;
     }
 
-    // Combined texture-samplers
-    result = spvc_resources_get_resource_list_for_type(
+    SDL_ShaderCross_INTERNAL_CountResources(
+        compiler,
         resources,
         SPVC_RESOURCE_TYPE_SAMPLED_IMAGE,
-        (const spvc_reflected_resource **)&reflected_resources,
-        &num_texture_samplers);
-    if (result < 0) {
-        SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-        spvc_context_destroy(context);
-        return false;
-    }
+        &num_texture_samplers,
+        &num_readonly_storage_textures,
+        &num_readonly_storage_buffers,
+        &num_readwrite_storage_textures,
+        &num_readwrite_storage_buffers);
 
-    // If source is HLSL, we might have separate images and samplers
-    if (num_texture_samplers == 0) {
-        result = spvc_resources_get_resource_list_for_type(
-            resources,
-            SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_separate_samplers);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return false;
-        }
-        num_texture_samplers = num_separate_samplers;
-    }
-
-    // Storage textures
-    result = spvc_resources_get_resource_list_for_type(
-        resources,
-        SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
-        (const spvc_reflected_resource **)&reflected_resources,
-        &num_storage_textures);
-    if (result < 0) {
-        SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-        spvc_context_destroy(context);
-        return false;
-    }
-
-    for (size_t i = 0; i < num_storage_textures; i += 1) {
-        if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
-            SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
-            spvc_context_destroy(context);
-            return false;
-        }
-
-        unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
-
-        if (descriptor_set_index == 0) {
-            num_readonly_storage_textures += 1;
-        } else if (descriptor_set_index == 1) {
-            num_readwrite_storage_textures += 1;
-        } else {
-            SDL_SetError("%s", "Descriptor set index for compute storage texture must be 0 or 1!");
-            spvc_context_destroy(context);
-            return false;
-        }
-    }
-
-    // If source is HLSL, readonly storage images might be marked as separate images
-    result = spvc_resources_get_resource_list_for_type(
+    SDL_ShaderCross_INTERNAL_CountResources(
+        compiler,
         resources,
         SPVC_RESOURCE_TYPE_SEPARATE_IMAGE,
-        (const spvc_reflected_resource **)&reflected_resources,
-        &num_separate_images);
-    if (result < 0) {
-        SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-        spvc_context_destroy(context);
-        return false;
-    }
+        &num_texture_samplers,
+        &num_readonly_storage_textures,
+        &num_readonly_storage_buffers,
+        &num_readwrite_storage_textures,
+        &num_readwrite_storage_buffers);
 
-    // The number of storage textures is the number of separate images minus the number of samplers.
-    num_storage_textures += (num_separate_images - num_separate_samplers);
+    SDL_ShaderCross_INTERNAL_CountResources(
+        compiler,
+        resources,
+        SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
+        &num_texture_samplers,
+        &num_readonly_storage_textures,
+        &num_readonly_storage_buffers,
+        &num_readwrite_storage_textures,
+        &num_readwrite_storage_buffers);
 
-    for (size_t i = num_separate_samplers; i < num_separate_images; i += 1) {
-        if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
-            SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
-            spvc_context_destroy(context);
-            return false;
-        }
-
-        unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
-
-        if (descriptor_set_index == 0) {
-            num_readonly_storage_textures += 1;
-        } else if (descriptor_set_index == 1) {
-            num_readwrite_storage_textures += 1;
-        } else {
-            SDL_SetError("%s", "Descriptor set index for compute storage texture must be 0 or 1!");
-            spvc_context_destroy(context);
-            return false;
-        }
-    }
-
-    // Storage buffers
-    result = spvc_resources_get_resource_list_for_type(
+    SDL_ShaderCross_INTERNAL_CountResources(
+        compiler,
         resources,
         SPVC_RESOURCE_TYPE_STORAGE_BUFFER,
-        (const spvc_reflected_resource **)&reflected_resources,
-        &num_storage_buffers);
-    if (result < 0) {
-        SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-        spvc_context_destroy(context);
-        return false;
-    }
-
-    // Readonly storage buffers
-    for (size_t i = 0; i < num_storage_buffers; i += 1) {
-        if (!spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet) || !spvc_compiler_has_decoration(compiler, reflected_resources[i].id, SpvDecorationBinding)) {
-            SDL_SetError("%s", "Shader resources must have descriptor set and binding index!");
-            spvc_context_destroy(context);
-            return false;
-        }
-
-        unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
-        if (!(descriptor_set_index == 0 || descriptor_set_index == 1)) {
-            SDL_SetError("%s", "Descriptor set index for compute storage buffer must be 0 or 1!");
-            spvc_context_destroy(context);
-            return false;
-        }
-
-        if (descriptor_set_index == 0) {
-            num_readonly_storage_buffers += 1;
-        } else if (descriptor_set_index == 1) {
-            num_readwrite_storage_buffers += 1;
-        } else {
-            SDL_SetError("%s", "Descriptor set index for compute storage buffer must be 0 or 1!");
-            spvc_context_destroy(context);
-            return false;
-        }
-    }
+        &num_texture_samplers,
+        &num_readonly_storage_textures,
+        &num_readonly_storage_buffers,
+        &num_readwrite_storage_textures,
+        &num_readwrite_storage_buffers);
 
     // Uniform buffers
     result = spvc_resources_get_resource_list_for_type(
