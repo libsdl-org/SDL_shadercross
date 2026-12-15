@@ -135,10 +135,12 @@ typedef struct SDL_ShaderCross_IOVarMetadata
  */
 typedef struct SDL_ShaderCross_GraphicsShaderResourceInfo
 {
-    Uint32 num_samplers;                     /**< The number of samplers defined in the shader. */
-    Uint32 num_storage_textures;             /**< The number of storage textures defined in the shader. */
-    Uint32 num_storage_buffers;              /**< The number of storage buffers defined in the shader. */
-    Uint32 num_uniform_buffers;              /**< The number of uniform buffers defined in the shader. */
+    Uint32 num_samplers;                    /**< The number of samplers defined in the shader. */
+    Uint32 num_readonly_storage_textures;   /**< The number of storage textures defined in the shader. */
+    Uint32 num_readonly_storage_buffers;    /**< The number of storage buffers defined in the shader. */
+    Uint32 num_readwrite_storage_textures;  /**< The number of read-write storage textures defined in the shader. */
+    Uint32 num_readwrite_storage_buffers;   /**< The number of read-write storage buffers defined in the shader. */
+    Uint32 num_uniform_buffers;             /**< The number of uniform buffers defined in the shader. */
 } SDL_ShaderCross_GraphicsShaderResourceInfo;
 
 /**

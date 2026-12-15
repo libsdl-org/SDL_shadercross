@@ -876,6 +876,61 @@ static void SDL_ShaderCross_INTERNAL_DestroyTranspileContext(
     SDL_free(context);
 }
 
+// SPIR-V has some crazy ways of demarcating resource types.
+// Yes, a buffer can be stored as an image, for some reason.
+static void SDL_ShaderCross_INTERNAL_CountResources(
+    spvc_compiler compiler,
+    spvc_resources resources,
+    spvc_resource_type resource_type,
+    size_t *num_texture_samplers,
+    size_t *num_readonly_storage_textures,
+    size_t *num_readonly_storage_buffers,
+    size_t *num_readwrite_storage_textures,
+    size_t *num_readwrite_storage_buffers)
+{
+    spvc_result result;
+    spvc_reflected_resource *reflected_resources;
+    size_t resource_count;
+
+    result = spvc_resources_get_resource_list_for_type(
+        resources,
+        resource_type,
+        (const spvc_reflected_resource **)&reflected_resources,
+        &resource_count);
+    if (result < 0) {
+        return;
+    }
+
+    for (size_t i = 0; i < resource_count; i += 1) {
+        spvc_type type = spvc_compiler_get_type_handle(compiler, reflected_resources[i].type_id);
+        spvc_bool is_storage = spvc_type_get_image_is_storage(type);
+        SpvAccessQualifier access = spvc_type_get_image_access_qualifier(type);
+        SpvDim dimension = spvc_type_get_image_dimension(type);
+
+        if (dimension == SpvDimBuffer) {
+            if (is_storage) {
+                if (access == SpvAccessQualifierReadOnly) {
+                    *num_readonly_storage_buffers += 1;
+                } else {
+                    *num_readwrite_storage_buffers += 1;
+                }
+            }
+        }
+        else
+        {
+            if (is_storage) {
+                if (access == SpvAccessQualifierReadOnly) {
+                    *num_readonly_storage_textures += 1;
+                } else {
+                    *num_readwrite_storage_textures += 1;
+                }
+            } else {
+                *num_texture_samplers += 1;
+            }
+        }
+    }
+}
+
 static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
     spvc_backend backend,
     unsigned shadermodel, // only used for HLSL
@@ -1737,15 +1792,15 @@ SDL_ShaderCross_GraphicsShaderMetadata * SDL_ShaderCross_ReflectGraphicsSPIRV(
     spvc_parsed_ir ir = NULL;
     spvc_compiler compiler = NULL;
     size_t num_texture_samplers = 0;
-    size_t num_storage_textures = 0;
-    size_t num_storage_buffers = 0;
+    size_t num_readonly_storage_textures = 0;
+    size_t num_readonly_storage_buffers = 0;
+    size_t num_readwrite_storage_textures = 0;
+    size_t num_readwrite_storage_buffers = 0;
     size_t num_uniform_buffers = 0;
     size_t string_length_input;
     size_t num_inputs = 0;
     size_t string_length_output;
     size_t num_outputs = 0;
-    size_t num_separate_samplers = 0; // HLSL edge case
-    size_t num_separate_images = 0; // HLSL edge case
     (void) metadataProps;
 
     if (code == NULL) {
@@ -1794,70 +1849,45 @@ SDL_ShaderCross_GraphicsShaderMetadata * SDL_ShaderCross_ReflectGraphicsSPIRV(
         return NULL;
     }
 
-    // Combined texture-samplers
-    result = spvc_resources_get_resource_list_for_type(
+    SDL_ShaderCross_INTERNAL_CountResources(
+        compiler,
         resources,
         SPVC_RESOURCE_TYPE_SAMPLED_IMAGE,
-        (const spvc_reflected_resource **)&reflected_resources,
-        &num_texture_samplers);
-    if (result < 0) {
-        SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-        spvc_context_destroy(context);
-        return NULL;
-    }
+        &num_texture_samplers,
+        &num_readonly_storage_textures,
+        &num_readonly_storage_buffers,
+        &num_readwrite_storage_textures,
+        &num_readwrite_storage_buffers);
 
-    // If source is HLSL, we might have separate images and samplers
-    if (num_texture_samplers == 0) {
-        result = spvc_resources_get_resource_list_for_type(
-            resources,
-            SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS,
-            (const spvc_reflected_resource **)&reflected_resources,
-            &num_separate_samplers);
-        if (result < 0) {
-            SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-            spvc_context_destroy(context);
-            return NULL;
-        }
-        num_texture_samplers = num_separate_samplers;
-    }
-
-    // Storage textures
-    result = spvc_resources_get_resource_list_for_type(
-        resources,
-        SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
-        (const spvc_reflected_resource **)&reflected_resources,
-        &num_storage_textures);
-    if (result < 0) {
-        SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-        spvc_context_destroy(context);
-        return NULL;
-    }
-
-    // If source is HLSL, storage images might be marked as separate images
-    result = spvc_resources_get_resource_list_for_type(
+    SDL_ShaderCross_INTERNAL_CountResources(
+        compiler,
         resources,
         SPVC_RESOURCE_TYPE_SEPARATE_IMAGE,
-        (const spvc_reflected_resource **)&reflected_resources,
-        &num_separate_images);
-    if (result < 0) {
-        SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-        spvc_context_destroy(context);
-        return NULL;
-    }
-    // The number of storage textures is the number of separate images minus the number of samplers.
-    num_storage_textures += (num_separate_images - num_separate_samplers);
+        &num_texture_samplers,
+        &num_readonly_storage_textures,
+        &num_readonly_storage_buffers,
+        &num_readwrite_storage_textures,
+        &num_readwrite_storage_buffers);
 
-    // Storage buffers
-    result = spvc_resources_get_resource_list_for_type(
+    SDL_ShaderCross_INTERNAL_CountResources(
+        compiler,
+        resources,
+        SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
+        &num_texture_samplers,
+        &num_readonly_storage_textures,
+        &num_readonly_storage_buffers,
+        &num_readwrite_storage_textures,
+        &num_readwrite_storage_buffers);
+
+    SDL_ShaderCross_INTERNAL_CountResources(
+        compiler,
         resources,
         SPVC_RESOURCE_TYPE_STORAGE_BUFFER,
-        (const spvc_reflected_resource **)&reflected_resources,
-        &num_storage_buffers);
-    if (result < 0) {
-        SPVC_ERROR(spvc_resources_get_resource_list_for_type);
-        spvc_context_destroy(context);
-        return NULL;
-    }
+        &num_texture_samplers,
+        &num_readonly_storage_textures,
+        &num_readonly_storage_buffers,
+        &num_readwrite_storage_textures,
+        &num_readwrite_storage_buffers);
 
     // Uniform buffers
     result = spvc_resources_get_resource_list_for_type(
@@ -1944,8 +1974,10 @@ SDL_ShaderCross_GraphicsShaderMetadata * SDL_ShaderCross_ReflectGraphicsSPIRV(
     spvc_context_destroy(context);
 
     allocMetadata->resource_info.num_samplers = num_texture_samplers;
-    allocMetadata->resource_info.num_storage_textures = num_storage_textures;
-    allocMetadata->resource_info.num_storage_buffers = num_storage_buffers;
+    allocMetadata->resource_info.num_readonly_storage_textures = num_readonly_storage_textures;
+    allocMetadata->resource_info.num_readonly_storage_buffers = num_readonly_storage_buffers;
+    allocMetadata->resource_info.num_readwrite_storage_textures = num_readwrite_storage_textures;
+    allocMetadata->resource_info.num_readwrite_storage_buffers = num_readwrite_storage_buffers;
     allocMetadata->resource_info.num_uniform_buffers = num_uniform_buffers;
     allocMetadata->num_inputs = num_inputs;
     allocMetadata->num_outputs = num_outputs;
@@ -2279,7 +2311,7 @@ static void *SDL_ShaderCross_INTERNAL_CompileFromSPIRV(
         }
         SDL_free(pipelineInfo);
     } else {
-        SDL_GPUShaderCreateInfo createInfo;
+        SDL_GPUShaderCreateInfo2 createInfo;
         SDL_ShaderCross_GraphicsShaderMetadata *shaderInfo =
             SDL_ShaderCross_ReflectGraphicsSPIRV(
                 info->bytecode,
@@ -2294,8 +2326,10 @@ static void *SDL_ShaderCross_INTERNAL_CompileFromSPIRV(
         createInfo.format = targetFormat;
         createInfo.stage = (SDL_GPUShaderStage)info->shader_stage;
         createInfo.num_samplers = shaderInfo->resource_info.num_samplers;
-        createInfo.num_storage_textures = shaderInfo->resource_info.num_storage_textures;
-        createInfo.num_storage_buffers = shaderInfo->resource_info.num_storage_buffers;
+        createInfo.num_readonly_storage_textures = shaderInfo->resource_info.num_readonly_storage_textures;
+        createInfo.num_readonly_storage_buffers = shaderInfo->resource_info.num_readonly_storage_buffers;
+        createInfo.num_readwrite_storage_textures = shaderInfo->resource_info.num_readwrite_storage_textures;
+        createInfo.num_readwrite_storage_buffers = shaderInfo->resource_info.num_readwrite_storage_buffers;
         createInfo.num_uniform_buffers = shaderInfo->resource_info.num_uniform_buffers;
 
         createInfo.props = 0;
@@ -2328,7 +2362,7 @@ static void *SDL_ShaderCross_INTERNAL_CompileFromSPIRV(
             createInfo.code_size = SDL_strlen(transpileContext->translated_source) + 1;
         }
 
-        shaderObject = SDL_CreateGPUShader(device, &createInfo);
+        shaderObject = SDL_CreateGPUShader2(device, &createInfo);
 
         if (createInfo.props != 0) {
             SDL_DestroyProperties(createInfo.props);
@@ -2528,7 +2562,7 @@ static void *SDL_ShaderCross_INTERNAL_CreateShaderFromSPIRV(
 
             return result;
         } else {
-            SDL_GPUShaderCreateInfo createInfo;
+            SDL_GPUShaderCreateInfo2 createInfo;
             SDL_ShaderCross_GraphicsShaderResourceInfo *resourceInfo = (SDL_ShaderCross_GraphicsShaderResourceInfo *)metadata;
 
             createInfo.code = info->bytecode;
@@ -2537,8 +2571,10 @@ static void *SDL_ShaderCross_INTERNAL_CreateShaderFromSPIRV(
             createInfo.format = SDL_GPU_SHADERFORMAT_SPIRV;
             createInfo.stage = (SDL_GPUShaderStage)info->shader_stage;
             createInfo.num_samplers = resourceInfo->num_samplers;
-            createInfo.num_storage_textures = resourceInfo->num_storage_textures;
-            createInfo.num_storage_buffers = resourceInfo->num_storage_buffers;
+            createInfo.num_readonly_storage_textures = resourceInfo->num_readonly_storage_textures;
+            createInfo.num_readonly_storage_buffers = resourceInfo->num_readonly_storage_buffers;
+            createInfo.num_readwrite_storage_textures = resourceInfo->num_readwrite_storage_textures;
+            createInfo.num_readwrite_storage_buffers = resourceInfo->num_readwrite_storage_buffers;
             createInfo.num_uniform_buffers = resourceInfo->num_uniform_buffers;
 
             createInfo.props = 0;
@@ -2549,7 +2585,7 @@ static void *SDL_ShaderCross_INTERNAL_CreateShaderFromSPIRV(
                 SDL_SetStringProperty(createInfo.props, SDL_PROP_GPU_SHADER_CREATE_NAME_STRING, debugName);
             }
 
-            SDL_GPUShader *result = SDL_CreateGPUShader(device, &createInfo);
+            SDL_GPUShader *result = SDL_CreateGPUShader2(device, &createInfo);
 
             if (createInfo.props != 0) {
                 SDL_DestroyProperties(createInfo.props);
