@@ -1337,7 +1337,7 @@ static SPIRVTranspileContext *SDL_ShaderCross_INTERNAL_TranspileFromSPIRV(
         for (size_t i = 0; i < num_resources; i += 1) {
             unsigned int descriptor_set_index = spvc_compiler_get_decoration(compiler, reflected_resources[i].id, SpvDecorationDescriptorSet);
 
-            if (!(descriptor_set_index != 0 || descriptor_set_index == 2)) {
+            if (!(descriptor_set_index == 0 || descriptor_set_index == 2)) {
                 SDL_SetError("%s", "Descriptor set index for graphics readwrite storage texture must be 0 or 2!");
                 spvc_context_destroy(context);
                 return NULL;
