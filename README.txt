@@ -13,4 +13,6 @@ DXIL dependencies can be obtained here: https://github.com/microsoft/DirectXShad
 It is strongly recommended that you ship SPIRV-Cross and DXIL dependencies along with your application.
 For compiling to DXBC, d3dcompiler_47 is shipped with Windows. Other platforms require vkd3d-utils.
 
+For WGSL translation, this library depends on Taint: https://github.com/taisei-project/taint
+
 This library is under the zlib license, see LICENSE.txt for details.
