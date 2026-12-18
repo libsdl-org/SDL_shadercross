@@ -172,10 +172,12 @@ void write_graphics_reflect_json(SDL_IOStream *outputIO, SDL_ShaderCross_Graphic
 {
     SDL_IOprintf(
         outputIO,
-        "{ \"samplers\": %u, \"storage_textures\": %u, \"storage_buffers\": %u, \"uniform_buffers\": %u, ",
+        "{ \"samplers\": %u, \"readonly_storage_textures\": %u, \"readonly_storage_buffers\": %u, \"readwrite_storage_textures\": %u, \"readwrite_storage_buffers\": %u, \"uniform_buffers\": %u, ",
         info->resource_info.num_samplers,
-        info->resource_info.num_storage_textures,
-        info->resource_info.num_storage_buffers,
+        info->resource_info.num_readonly_storage_textures,
+        info->resource_info.num_readonly_storage_buffers,
+        info->resource_info.num_readwrite_storage_textures,
+        info->resource_info.num_readwrite_storage_buffers,
         info->resource_info.num_uniform_buffers
     );
 
