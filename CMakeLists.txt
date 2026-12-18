@@ -117,12 +117,13 @@ if(SDLSHADERCROSS_VENDORED)
 	sdl_check_project_in_subfolder(external/SPIRV-Tools SPIRV-Tools SDLSHADERCROSS_VENDORED)
 	add_subdirectory(external/SPIRV-Tools EXCLUDE_FROM_ALL)
 
-	sdl_check_project_in_subfolder(external/DirectXShaderCompiler DirectXShaderCompiler SDLSHADERCROSS_VENDORED)
 	if(MINGW)
 		set(CMAKE_C_COMPILER_ARCHITECTURE_ID "${SDL_CPU_NAMES}")
 	endif()
 
 	if(SDLSHADERCROSS_DXC)
+		sdl_check_project_in_subfolder(external/DirectXShaderCompiler DirectXShaderCompiler SDLSHADERCROSS_VENDORED)
+
 		# LLVM dependencies of dxc does not support building as a shared library
 		set(BUILD_SHARED_LIBS OFF)
 		# Enabling HLSL_ENABLE_DEBUG_ITERATORS blocks DirectXShaderCompiler from adding /D_ITERATOR_DEBUG_LEVEL=0
